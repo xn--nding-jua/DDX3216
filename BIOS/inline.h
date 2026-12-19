@@ -79,7 +79,7 @@ static inline uint8_t read_sc300_rtc_cfg(uint16_t reg) {
 static inline uint8_t readRomByte(uint16_t rom_offset) {
     uint8_t val;
     __asm__ __volatile__(
-        "movb %%cs:(%1), %0"  // Liest das Byte über CS:[SI]
+        "movb %%cs:(%w1), %0"  // Liest das Byte über CS:[SI]
         : "=q"(val)           // Ausgabe: val (in einem Byte-Register wie AL, BL, CL, DL)
         : "S"(rom_offset)     // Eingabe: "S" zwingt GCC hart zu SI!
     );
@@ -89,7 +89,7 @@ static inline uint8_t readRomByte(uint16_t rom_offset) {
 static inline uint16_t readRomWord(uint16_t rom_offset) {
     uint16_t val;
     __asm__ __volatile__(
-        "movw %%cs:(%1), %0"  // Liest das Word über CS:[SI]
+        "movw %%cs:(%w1), %0"  // Liest das Word über CS:[SI]
         : "=r"(val)           // Ausgabe: val (16-Bit Register)
         : "S"(rom_offset)     // Eingabe: Zwingt GCC zu SI
     );

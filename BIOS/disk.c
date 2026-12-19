@@ -362,6 +362,9 @@ bool cfcard_init() {
         }
     #endif
 
+    // tell DOS that one harddisk is installed
+    writeFarByte(0x0000, BDA_HDD_COUNT, 1);
+
     // print geometry to LCD and UART
     char textbuffer[6];
     uint16_to_dec(hd0_params.cylinders, textbuffer);

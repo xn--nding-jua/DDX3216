@@ -220,6 +220,25 @@ __attribute__((externally_visible)) void c_int0c_handler() {
     }
 }
 
+// stack-pointer within BIOS_SEG that is used by the next software-interrupt (see ISR_SAFE_STACK_ENTRY in start.s)
+uint16_t g_isr_stack_top;
+
+// enable interrupts and halt CPU until the next interrupt
+// the interrupted program may have hooked INT 08h/09h/1Ch and can call BIOS-functions from there. So the part of
+// the BIOS-stack that is currently in use has to be protected while interrupts are enabled
+static void isr_wait_for_irq() {
+    uint16_t old_top = g_isr_stack_top;
+    uint16_t sp;
+
+    __asm__ volatile ("movw %%sp, %0" : "=r" (sp));
+    g_isr_stack_top = sp - 256; // leave some space for the frames of the hardware-interrupts
+
+    // 16-bit interrupt-hooks of other programs may not preserve the upper halves of the registers -> pushal/popal
+    __asm__ volatile ("pushal; sti; hlt; cli; popal" : : : "memory");
+
+    g_isr_stack_top = old_top;
+}
+
 // INT 10h: Video-interrupt
 __attribute__((externally_visible, regparm(1))) void c_int10_handler(struct interrupt_registers *regs) {
     // read registers first
@@ -464,6 +483,14 @@ __attribute__((externally_visible, regparm(1))) void c_int13_handler(struct inte
     // clear carry-flag in flags-register
     regs->flags &= ~ISR_FLAGS_CF; 
 
+    // only drive 0x80 (CF-card) exists. Functions 00h, 01h, 08h and 15h handle other drives on their own,
+    // all others must fail, otherwise accessing a floppy would silently read/write the CF-card
+    if ((dl != 0x80) && (ah != 0x00) && (ah != 0x01) && (ah != 0x08) && (ah != 0x15)) {
+        regs->ax = (dl < 0x80) ? 0x8000 : 0x0100; // floppy: timeout/not ready, harddisk: invalid drive
+        regs->flags |= ISR_FLAGS_CF;
+        return;
+    }
+
     if (ah == 0x00) {
         // Reset Disk
         outb(IDE_DEV_CTRL, 0x06);
@@ -556,13 +583,12 @@ __attribute__((externally_visible, regparm(1))) void c_int13_handler(struct inte
             uint8_t ch_val = (uint8_t)(max_cyl_idx & 0xFF); // low(!) eight bits of cylinder-number
             
             regs->ax = 0x0000; // Return-Code = Success
-            regs->bx = 0x0000; // Drive type (AT/PS2 floppies only)
             regs->cx = ((uint16_t)ch_val << 8) | cl_val; // 15..6 = logical last index of cylinders = number of cylinders - 1 / 5..0 logical last index of sectors per track = number of sectors (starts at 1!)
             regs->dx = ((uint16_t)max_head_idx << 8) | 0x01; // DL = number of hard-disk-drives / DH = logical last index of heads = numer of heads - 1
 
-            // set ES and DI to zero (pointer to drive parameter table, but only for floppies)
-            regs->es = 0x0000;
-            regs->di = 0x0000;
+            // BX, ES and DI are return-values for floppies only and MUST be preserved for harddisks:
+            // IO.SYS of MS-DOS keeps the pointer to its drive-table (BDS) in DS:DI during this call and
+            // would overwrite its own code-segment if we change DI
 
             regs->flags &= ~ISR_FLAGS_CF;
         }else if (dl >= 0x81) {
@@ -809,6 +835,7 @@ __attribute__((externally_visible, regparm(1))) void c_int15_handler(struct inte
     }else if (ah == 0x41) {
         // Wait for External Event
 
+		/*
         if (al == 0x01) {
             // wait for keypress
             uint16_t head = readFarWord(0x0000, BDA_KBD_HEAD_PTR);
@@ -830,12 +857,16 @@ __attribute__((externally_visible, regparm(1))) void c_int15_handler(struct inte
             regs->ax &= 0x00FF; // clear AH, but keep AL
             regs->flags &= ~ISR_FLAGS_CF;
         }
+		*/
+		// wait for External Event: only PS/2/Convertible – not supported here
+		regs->ax = (regs->ax & 0x00FF) | 0x8600;
+		regs->flags |= ISR_FLAGS_CF;
     }else if (ah == 0x83) {
         // Set Event Wait Interval
         if (al == 0x00) {
             // set interval
-            uint16_t microsec_low = regs->cx;
-            uint16_t microsec_high = regs->dx;
+            uint16_t microsec_low = regs->dx;  // CX:DX = microseconds
+            uint16_t microsec_high = regs->cx;
             
             // store address of User-Flag (will be submitted in ES:BX)
             writeFarWord(0x0000, BDA_WAIT_COMPLETE, regs->bx);       // Offset
@@ -859,12 +890,12 @@ __attribute__((externally_visible, regparm(1))) void c_int15_handler(struct inte
         }
     }else if (ah == 0x86) {
         // BIOS Wait / Delay (synchroneous waiting)
-        uint32_t total_micro = ((uint32_t)regs->dx << 16) | regs->cx;
+        uint32_t total_micro = ((uint32_t)regs->cx << 16) | regs->dx; // CX:DX = microseconds
         uint32_t ticks_to_wait = total_micro / 55000; // 1 Sekunde / 18.207 Ticks ~ 0.055000 Sekunden
 
         uint32_t start_ticks = readFarLong(0x0000, BDA_TIMER_COUNTER_LOW);
         while ((readFarLong(0x0000, BDA_TIMER_COUNTER_LOW) - start_ticks) < ticks_to_wait) {
-            __asm__ volatile ("hlt" : : : "memory"); // halt CPU until next tick
+            isr_wait_for_irq(); // halt CPU until next tick
         }
 
         regs->flags &= ~ISR_FLAGS_CF;
@@ -892,7 +923,13 @@ __attribute__((externally_visible, regparm(1))) void c_int15_handler(struct inte
         uint32_t byte_count = (uint32_t)regs->cx * 2; // CX contains number of words
         
         // copy data in extended memory using protected mode
+        // Gate A20 has to be enabled to access memory above 1MB (and for the GDT and code at the top of address-space)
+        bool a20_was_enabled = a20_is_enabled();
+        a20_enable();
         memcpy(dst_base, src_base, byte_count);
+        if (!a20_was_enabled) {
+            a20_disable();
+        }
 
         regs->ax = 0x0000;
         regs->flags &= ~ISR_FLAGS_CF;
@@ -920,9 +957,10 @@ __attribute__((externally_visible, regparm(1))) void c_int15_handler(struct inte
         */
     }else if (ah == 0xC1) {
         // Get EBDA segment
-        regs->es = BIOS_SEG;
-        regs->ax = 0x0000;
-        regs->flags &= ~ISR_FLAGS_CF;
+        // we have no EBDA: the memory at BIOS_SEG contains our stack and variables at a fixed address, so
+        // it must not be offered as EBDA, because operating systems and memory-managers may relocate an EBDA
+        regs->ax = 0x8600 | al;
+        regs->flags |= ISR_FLAGS_CF;
     }else if (ah == 0xDA) {
         // E820 / alternative memory-APIs
         // we do not support this for now
@@ -955,7 +993,8 @@ __attribute__((externally_visible, regparm(1))) void c_int15_handler(struct inte
         regs->flags |= ISR_FLAGS_CF; // Set Carry Flag
     }else{
         // Unbekannte Funktion -> Fehler (AH = 0x86, Carry Flag = 1)
-        regs->ax = 0x8600;
+        // AL has to be preserved (e.g. it contains the scancode on AH=4Fh, called by KEYB)
+        regs->ax = 0x8600 | al;
         regs->flags |= ISR_FLAGS_CF; // Set Carry Flag
     }
 }
@@ -997,7 +1036,7 @@ __attribute__((externally_visible, regparm(1))) void c_int16_handler(struct inte
                 break;
             }else{
                 // buffer is empty -> enable interrupts and wait for new key-stroke
-                __asm__ volatile ("sti; hlt; cli" : : : "memory");
+                isr_wait_for_irq();
             }
         }
     }else if ((ah == 0x01) || (ah == 0x11)) {
@@ -1061,7 +1100,8 @@ __attribute__((externally_visible, regparm(1))) void c_int16_handler(struct inte
         // but the AMD ELAN SC300 only supports XT-keyboards, so we must not alter register BX
         regs->ax &= 0x00FF; // clear AH, but leave AL unchanged
     }else if (ah == 0x12) {
-        // Get expanded keyboard status
+        // Get expanded keyboard status (AL = same flags as function 0x02, AH = extended flags)
+        regs->ax = (uint16_t)readFarByte(0x0000, BDA_KBD_STATUS_FLAG0);
     }else{
         regs->flags |= ISR_FLAGS_ZF;
     }

@@ -61,6 +61,14 @@ void setup_ivt() {
 }
 
 void setup_bda() {
+    // the content of DRAM is random after power-up, so clear the whole BDA except the values that are already in use
+    for (uint16_t i = 0x0400; i < 0x0500; i++) {
+        if ((i == BDA_CURSOR_POS_COL) || (i == BDA_CURSOR_POS_ROW) || (i == BDA_SOFT_RESET_FLAGS) || (i == (BDA_SOFT_RESET_FLAGS + 1))) {
+            continue;
+        }
+        writeFarByte(0x0000, i, 0x00);
+    }
+
     // set UART-ports
     writeFarWord(0x0000, BDA_COM1_BASE, UART_BASE);
     writeFarWord(0x0000, BDA_COM1_BASE + 2, 0x0000);
@@ -72,9 +80,9 @@ void setup_bda() {
     writeFarWord(0x0000, BDA_LPT1_BASE + 2, 0x0000);
     writeFarWord(0x0000, BDA_LPT1_BASE + 4, 0x0000);
 
-    // EBDA Base
-	writeFarWord(0x0000, BDA_EBDA_BASE, BIOS_SEG);
-	writeFarWord(BIOS_SEG, 0x0000, BIOS_RESERVED_KB);
+    // EBDA Base: we have no EBDA. Our RAM at BIOS_SEG is protected by the reduced conventional memory (BDA_MEM_SIZE),
+    // but must not be declared as EBDA as it cannot be relocated
+	writeFarWord(0x0000, BDA_EBDA_BASE, 0x0000);
 
 	// set Equipment Word within BDA to tell DOS that we have an UART and a CGA-graphic
     writeFarWord(0x0000, BDA_EQUIPMENT_WORD, 0b0000001000010000); // 1 COM-port / CGA-graphics
@@ -166,7 +174,7 @@ int test_ram_range(uint16_t start_seg, uint16_t end_seg) {
 }
 
 void ram_test_and_setup() {
-	// we have 2MB of RAM installed, but can test only the lower 640kB due to 16-bit
+	// we have 16MB of RAM installed, but can test only the lower 640kB due to 16-bit
     // RealMode limitations, but this is sufficient for DOS and our LCD framebuffer
 
     // this will test RAM-segments 0x07C0 (bootsector) to 0x9FFF = the end of conventional memory (640 kB)

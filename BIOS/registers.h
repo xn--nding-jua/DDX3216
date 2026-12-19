@@ -28,6 +28,7 @@
 #define BDA_TIMER_COUNTER_LOW   0x046C
 #define BDA_TIMER_COUNTER_HIGH  0x046E
 #define BDA_MIDNIGHT_FLAG       0x0470
+#define BDA_HDD_COUNT           0x0475
 
 #define BDA_KBD_HEAD_PTR     	0x041A          // next readable scancode
 #define BDA_KBD_TAIL_PTR      	0x041C          // next writable position for scancode

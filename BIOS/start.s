@@ -352,6 +352,7 @@ skip_bss:
     mov     ds, ax              // switch DS to RAM (0x9C00)
     mov     es, ax
     mov     ss, ax				// redirect stack-segment to 0x9C00
+    mov     WORD PTR ds:[g_isr_stack_top], BIOS_STACK_TOP // stack for software-interrupts
     mov     sp, BIOS_STACK_TOP  // set stack-pointer to desired offset of 0x4000 (right below 0x9C000 + 0x4000 = 0xA0000 = video-RAM)
 
 start_c_code:
@@ -372,6 +373,11 @@ halt:
 launch_bootsector:
     cli                         // disable interrupts
     
+    // the BIOS-stack is free again
+    mov ax, BIOS_SEG
+    mov ds, ax
+    mov WORD PTR ds:[g_isr_stack_top], BIOS_STACK_TOP
+
     // clear all segments to 0x0000
     xor ax, ax                  // set ax to 0x0000
     mov ds, ax
@@ -417,9 +423,14 @@ launch_bootsector:
     cld
 
     // call the C-Interrupt-Handler
+	pushad
+    mov ebp, esp                // EBP is preserved by C-functions
+    movzx esp, sp               // C-code uses 32-bit addressing, so upper half of ESP has to be zero
     .code16gcc
     call \cfunc
     .code16
+    mov esp, ebp                // restore ESP including the upper half
+	popad
 
     // force stackpointer back to original value
     mov sp, bp
@@ -441,25 +452,19 @@ launch_bootsector:
 .endm
 
 .equ INT_FRAME_WORDS,  12
+.equ INT_FRAME_BYTES,  (INT_FRAME_WORDS * 2)
 
-.macro ISR_SAFE_STACK_ENTRY cfunc, save_old_ss, save_old_sp, save_old_fs, save_old_gs, save_frame_sp
+// The old SS, SP, FS and GS are stored on the BIOS-stack (not in global variables), so this macro is reentrant:
+// programs may hook timer- or keyboard-interrupts and call BIOS-functions while another BIOS-function is waiting.
+// layout of BIOS-stack while calling the C-function:
+// [bp + 0]                    copy of register-frame (struct interrupt_registers)
+// [bp + INT_FRAME_BYTES + 0]  old GS
+// [bp + INT_FRAME_BYTES + 2]  old FS
+// [bp + INT_FRAME_BYTES + 4]  old SP
+// [bp + INT_FRAME_BYTES + 6]  old SS
+.macro ISR_SAFE_STACK_ENTRY cfunc
     cld
     cli
-
-    push ax
-    push fs
-
-    // set FS to BIOS_SEG to safe variables
-    mov ax, BIOS_SEG
-    mov fs, ax
-
-    pop ax // AX contains old FS
-    mov WORD PTR fs:[\save_old_fs], ax
-
-    mov ax, gs
-    mov WORD PTR fs:[\save_old_gs], ax
-
-    pop ax // restore original AX
 
     // safe registers to current caller-stack
     push ax
@@ -473,33 +478,36 @@ launch_bootsector:
     push ds
     // IP, CS, FLAGS already on stack from interrupt
 
-    // safe old stack-state
-    mov ax, ss
-    mov WORD PTR fs:[\save_old_ss], ax
-    mov ax, sp
-    mov WORD PTR fs:[\save_old_sp], ax
+    // read old stack-state and segments
+    mov di, ss
+    mov si, sp
+    mov cx, fs
+    mov dx, gs
 
-    // change stack to safe-BIOS-stack
     mov ax, BIOS_SEG
-    mov ss, ax
-    mov sp, BIOS_STACK_TOP
-
-    // set segments for C to allow usage of near-pointer
     mov ds, ax
     mov es, ax
 
-    // reserve some space for register-frame on BIOS-stack
-    sub sp, (INT_FRAME_WORDS * 2)
-    mov di, sp
-    mov WORD PTR fs:[\save_frame_sp], di
+    // select new stack-pointer: if we are already on the BIOS-stack, just continue below the current position
+    mov bx, si
+    cmp di, ax
+    je 3f
+    mov bx, WORD PTR ds:[g_isr_stack_top]
+3:
+    // change stack to safe-BIOS-stack
+    mov ss, ax
+    mov sp, bx
+
+    push di                     // old SS
+    push si                     // old SP
+    push cx                     // old FS
+    push dx                     // old GS
 
     // copy register-frame from DOS-Stack to BIOS-stack
-    mov ax, WORD PTR fs:[\save_old_ss]
-    mov gs, ax
-    mov si, WORD PTR fs:[\save_old_sp]
+    sub sp, INT_FRAME_BYTES
+    mov gs, di
+    mov di, sp
     mov cx, INT_FRAME_WORDS
-    cld
-
 1:  // local variables for copy-loop (direction to C-function)
     mov ax, WORD PTR gs:[si]
     mov WORD PTR [di], ax
@@ -507,28 +515,32 @@ launch_bootsector:
     add di, 2
     loop 1b
 
-    // call C-Handler via regparm(1) -> Struct-Pointer is in AX
-    mov ax, WORD PTR fs:[\save_frame_sp]
+    // call C-Handler via regparm(1) -> Struct-Pointer is in EAX
+    // the C-code uses 32-bit registers for addressing, but programs using 386-code can leave anything in the upper
+    // halves. Without clearing them, the C-code would access memory above 64kB -> General Protection Fault (INT 0Dh)
+    mov ax, sp
+	pushad
+    mov ebp, esp                // EBP is preserved by C-functions
+    movzx esp, sp
+    movzx eax, ax
     .code16gcc
     call \cfunc
     .code16
+    mov esp, ebp                // restore ESP including the upper half
+	popad
 
     // for the case C has changed the segments: back to BIOS-stack
     mov ax, BIOS_SEG
     mov ds, ax
     mov es, ax
-    mov fs, ax
-
-    // load framepointer from BIOS-stack
-    mov si, WORD PTR fs:[\save_frame_sp]
 
     // modify frame back to original DOS-stack
-    mov ax, WORD PTR fs:[\save_old_ss]
-    mov gs, ax
-    mov di, WORD PTR fs:[\save_old_sp]
+    mov bp, sp
+    mov si, sp
+    mov gs, WORD PTR [bp + INT_FRAME_BYTES + 6]
+    mov di, WORD PTR [bp + INT_FRAME_BYTES + 4]
     mov cx, INT_FRAME_WORDS
     cld
-
 2:  // local variables for copy-loop (direction to DOS-functions)
     mov ax, WORD PTR [si]
     mov WORD PTR gs:[di], ax
@@ -536,17 +548,13 @@ launch_bootsector:
     add di, 2
     loop 2b
 
-    // read original segment-configuration from memory
-    mov ax, WORD PTR fs:[\save_old_ss]
-    mov bx, WORD PTR fs:[\save_old_sp]
-    mov cx, WORD PTR fs:[\save_old_gs]
-    mov dx, WORD PTR fs:[\save_old_fs]
-
-    mov gs, cx
-    mov fs, dx
+    // restore original segment-configuration
+    mov ax, WORD PTR [bp + INT_FRAME_BYTES + 6]
+    mov bx, WORD PTR [bp + INT_FRAME_BYTES + 4]
+    mov fs, WORD PTR [bp + INT_FRAME_BYTES + 2]
+    mov gs, WORD PTR [bp + INT_FRAME_BYTES + 0]
 
     // change back to original DOS-stack
-    cli
     mov ss, ax
     mov sp, bx
 
@@ -565,44 +573,6 @@ launch_bootsector:
 // ========================================================
 // Interrupt Service Routines
 // ========================================================
-// we leave 0x0100 bytes at segment 0x9C00 for the following variables
-
-# storage for old register-values during safe-stack-ISR
-.equ BIOS_SW_ISR_SS,            0x0020
-.equ BIOS_SW_ISR_SP,            0x0022
-.equ BIOS_SW_ISR_FS,            0x0024
-.equ BIOS_SW_ISR_GS,            0x0026
-.equ BIOS_SW_ISR_FRAME,         0x0028
-
-.equ BIOS_INT08_ISR_SS,         0x002A
-.equ BIOS_INT08_ISR_SP,         0x002C
-.equ BIOS_INT08_ISR_FS,         0x002E
-.equ BIOS_INT08_ISR_GS,         0x0030
-.equ BIOS_INT08_ISR_FRAME,      0x0032
-
-.equ BIOS_INT10_ISR_SS,         0x0034
-.equ BIOS_INT10_ISR_SP,         0x0036
-.equ BIOS_INT10_ISR_FS,         0x0038
-.equ BIOS_INT10_ISR_GS,         0x003A
-.equ BIOS_INT10_ISR_FRAME,      0x003C
-
-.equ BIOS_INT13_ISR_SS,         0x003E
-.equ BIOS_INT13_ISR_SP,         0x0040
-.equ BIOS_INT13_ISR_FS,         0x0042
-.equ BIOS_INT13_ISR_GS,         0x0044
-.equ BIOS_INT13_ISR_FRAME,      0x0046
-
-.equ BIOS_INT15_ISR_SS,         0x0048
-.equ BIOS_INT15_ISR_SP,         0x004A
-.equ BIOS_INT15_ISR_FS,         0x004C
-.equ BIOS_INT15_ISR_GS,         0x004E
-.equ BIOS_INT15_ISR_FRAME,      0x0050
-
-.equ BIOS_INT16_ISR_SS,         0x0052
-.equ BIOS_INT16_ISR_SP,         0x0054
-.equ BIOS_INT16_ISR_FS,         0x0056
-.equ BIOS_INT16_ISR_GS,         0x0058
-.equ BIOS_INT16_ISR_FRAME,      0x005A
 
 // timer-interrupts
 .global isr_int08
@@ -711,42 +681,42 @@ isr_int0c:
 
 .global isr_int10
 isr_int10:
-    ISR_SAFE_STACK_ENTRY c_int10_handler, BIOS_INT10_ISR_SS, BIOS_INT10_ISR_SP, BIOS_INT10_ISR_FS, BIOS_INT10_ISR_GS, BIOS_INT10_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int10_handler
     iret
 
 .global isr_int11
 isr_int11:
-    ISR_SAFE_STACK_ENTRY c_int11_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int11_handler
     iret
 
 .global isr_int12
 isr_int12:
-    ISR_SAFE_STACK_ENTRY c_int12_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int12_handler
     iret
 
 .global isr_int13
 isr_int13:
-    ISR_SAFE_STACK_ENTRY c_int13_handler, BIOS_INT13_ISR_SS, BIOS_INT13_ISR_SP, BIOS_INT13_ISR_FS, BIOS_INT13_ISR_GS, BIOS_INT13_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int13_handler
     iret
 
 .global isr_int14
 isr_int14:
-    ISR_SAFE_STACK_ENTRY c_int14_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int14_handler
     iret
 
 .global isr_int15
 isr_int15:
-    ISR_SAFE_STACK_ENTRY c_int15_handler, BIOS_INT15_ISR_SS, BIOS_INT15_ISR_SP, BIOS_INT15_ISR_FS, BIOS_INT15_ISR_GS, BIOS_INT15_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int15_handler
     iret
 
 .global isr_int16
 isr_int16:
-    ISR_SAFE_STACK_ENTRY c_int16_handler, BIOS_INT16_ISR_SS, BIOS_INT16_ISR_SP, BIOS_INT16_ISR_FS, BIOS_INT16_ISR_GS, BIOS_INT16_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int16_handler
     iret
 
 .global isr_int17
 isr_int17:
-    ISR_SAFE_STACK_ENTRY c_int17_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int17_handler
     iret
 
 .global isr_int18
@@ -755,17 +725,17 @@ isr_int18:
 
 .global isr_int19
 isr_int19:
-    ISR_SAFE_STACK_ENTRY c_int19_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int19_handler
     iret
 
 .global isr_int1a
 isr_int1a:
-    ISR_SAFE_STACK_ENTRY c_int1a_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int1a_handler
     iret
 
 .global isr_int29
 isr_int29:
-    ISR_SAFE_STACK_ENTRY c_int29_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    ISR_SAFE_STACK_ENTRY c_int29_handler
     iret
 
 
@@ -828,7 +798,7 @@ isr_spurious_irq15:
 
 .global isr_int_error
 isr_int_error:
-    ISR_SAFE_STACK_ENTRY c_int_error_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME 
+    ISR_SAFE_STACK_ENTRY c_int_error_handler
     iret
 
 .global isr_hw_int_dummy
@@ -842,7 +812,7 @@ isr_hw_int_dummy:
 
 .global isr_sw_int_dummy
 isr_sw_int_dummy:
-    //ISR_SAFE_STACK_ENTRY c_int_dummy_handler, BIOS_SW_ISR_SS, BIOS_SW_ISR_SP, BIOS_SW_ISR_FS, BIOS_SW_ISR_GS, BIOS_SW_ISR_FRAME
+    //ISR_SAFE_STACK_ENTRY c_int_dummy_handler
 	iret
 
 .global isr_int33
@@ -887,6 +857,14 @@ gdt_start:
     .byte 0x9B          // Present, Ring0, Code, Readable, Accessed=1
     .byte 0x8F          // G=1, D=0, Limit[19:16]=0xF
     .byte 0x00
+
+    // 0x0020: 16-bit data-segment, Base=0, Limit=64kB (for switching back to RealMode)
+    .word 0xFFFF
+    .word 0x0000
+    .byte 0x00
+    .byte 0x93          // Present, Ring0, Data, Writable, Accessed=1
+    .byte 0x00          // G=0, B=0, Limit[19:16]=0x0
+    .byte 0x00
 gdt_end:
 
 // ========================================================
@@ -902,6 +880,7 @@ gdt_end:
 // ========================================================
 .global pm_memcpy
 pm_memcpy:
+    pushf
     pushad
     push ds
     push es
@@ -1007,6 +986,7 @@ pm_memcpy:
 
     // restore ESP from stored SP in BX
     movzx esp, bx
+	add  esp, (BIOS_SEG * 16)				// base of SS is 0
 
     // copy memory with 32-bit addresses
     cld
@@ -1024,6 +1004,15 @@ pm_memcpy:
     // -------------------------------------------------------
 .code16
 .init_rm:
+    // load 16-bit segments with 64kB limit before leaving ProtectedMode. RealMode changes only the base-address
+    // of a segment. Without this the stack-segment would stay in 32-bit mode and push/pop would use ESP instead of SP
+    mov  ax, 0x0020
+    mov  ds, ax
+    mov  es, ax
+    mov  fs, ax
+    mov  gs, ax
+    mov  ss, ax
+
     mov  eax, cr0
     and  al, 0xFE
     mov  cr0, eax
@@ -1037,7 +1026,7 @@ pm_memcpy:
     // restore stack to the value before change to ProtectedMode
     mov  ax, BIOS_SEG
     mov  ss, ax
-    mov  sp, bx     // restore SP from EBX
+    mov  esp, ebx   // restore SP from EBX (upper half is zero)
 
     // restore segments for real-mode
     mov  ds, ax
@@ -1051,8 +1040,8 @@ pm_memcpy:
     pop  es
     pop  ds
     popad
+	popf
 
-    sti
     ret
 
 
