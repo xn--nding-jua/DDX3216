@@ -16,6 +16,16 @@
 
 bool g_lcd_textmode;
 
+// set CGA mode and keep a copy of the write-only registers within the BDA.
+// DOS-programs like EDIT/QBASIC read the copy at 0040:0065, change the blink-bit and write it back to 0x3D8.
+// Without a valid copy they would clear the video-enable-bit and switch off the display
+static void lcd_set_cga_mode(uint8_t mode_ctrl, uint8_t color_select) {
+	writeFarByte(BASE_SEG, BDA_VIDEO_MODE_CTRL, mode_ctrl);
+	writeFarByte(BASE_SEG, BDA_VIDEO_CLR_SEL, color_select);
+	outb(LCD_CGA_MODE_CTRL, mode_ctrl);
+	outb(LCD_CGA_CLR_SEL, color_select);
+}
+
 void lcd_install_font() {
 	/*
 	uint16_t vram_offset_base = 0x7800;
@@ -78,8 +88,8 @@ void lcd_init(bool textmode) {
 		write_sc300_lcd_cfg(LCD_ENH_IDX_SCREEN_CONTROL_2,  0b00000000); // enable display-controller (default)
 		write_sc300_lcd_cfg(LCD_ENH_IDX_SCREEN_CONTROL_1,  0b00100000); // dot doubling disabled
 
-		outb(LCD_CGA_MODE_CTRL, 0b00111101); // blinking enabled / 1-bpp graphics / video enabled / colorburst enabled / textmode / normal-width char (8 pixels)
-		outb(LCD_CGA_CLR_SEL, 0x00); // default
+		// blinking enabled / 1-bpp graphics / video enabled / colorburst enabled / textmode / normal-width char (8 pixels)
+		lcd_set_cga_mode(0b00111101, 0x00);
 
 		// disable enhanced registers
 		outb(LCD_CGA_IDX_ADDR, LCD_ENH_IDX_SOFTW_SWITCH_DIS);
@@ -112,8 +122,7 @@ void lcd_init(bool textmode) {
 		write_sc300_lcd_cfg(LCD_ENH_IDX_SCREEN_CONTROL_2,  0b00000000); // enable display-controller (default)
 		write_sc300_lcd_cfg(LCD_ENH_IDX_SCREEN_CONTROL_1,  0b00100000); // dot doubling disabled
 
-		outb(LCD_CGA_MODE_CTRL, 0b00011010);
-		outb(LCD_CGA_CLR_SEL, 0x0F); // default
+		lcd_set_cga_mode(0b00011010, 0x0F);
 
 		// disable enhanced registers
 		outb(LCD_CGA_IDX_ADDR, LCD_ENH_IDX_SOFTW_SWITCH_DIS);

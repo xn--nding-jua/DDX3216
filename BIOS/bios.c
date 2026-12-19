@@ -63,7 +63,8 @@ void setup_ivt() {
 void setup_bda() {
     // the content of DRAM is random after power-up, so clear the whole BDA except the values that are already in use
     for (uint16_t i = 0x0400; i < 0x0500; i++) {
-        if ((i == BDA_CURSOR_POS_COL) || (i == BDA_CURSOR_POS_ROW) || (i == BDA_SOFT_RESET_FLAGS) || (i == (BDA_SOFT_RESET_FLAGS + 1))) {
+        if ((i == BDA_CURSOR_POS_COL) || (i == BDA_CURSOR_POS_ROW) || (i == BDA_VIDEO_MODE_CTRL) || (i == BDA_VIDEO_CLR_SEL) ||
+            (i == BDA_SOFT_RESET_FLAGS) || (i == (BDA_SOFT_RESET_FLAGS + 1))) {
             continue;
         }
         writeFarByte(0x0000, i, 0x00);

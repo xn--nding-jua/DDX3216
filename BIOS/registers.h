@@ -21,6 +21,8 @@
 #define BDA_CURSOR_POS_ROW      0x0451
 #define BDA_CURSOR_STYLE        0x0460
 #define BDA_VIDEO_IO_BASE       0x0463
+#define BDA_VIDEO_MODE_CTRL     0x0465          // last value written to CGA mode-control register 0x3D8
+#define BDA_VIDEO_CLR_SEL       0x0466          // last value written to CGA color-select register 0x3D9
 #define BDA_SOFT_RESET_FLAGS    0x0472
 #define BDA_VIDEO_COLUMS		0x044A
 #define BDA_VIDEO_ROWS          0x0484
