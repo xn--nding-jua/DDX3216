@@ -1,4 +1,10 @@
 # x86 BIOS for AMD Elan SC300 for the Behringer DDX3216
+## News
+- 19.12.2026: MS-DOS 6.22 is booting successfully
+- 24.06.2026: FreeDOS 1.4 is booting successfully
+- 31.05.2026: "Starting MS-DOS..." is showing... I'm close
+- 13.05.2026: Silly Idea: Can I start MS-DOS 6.22 on an AudioMixingConsole?
+
 ## General Information
 
 I'm a huge fan of retro-computer and audio-technology. As I learned that the Behringer DDX3216 was built based on an x86-processor some of my neurons fired in my head and I pondered if I could boot software on this device. The DDX3216 uses the following hardware-components:
@@ -28,13 +34,11 @@ These things are already working:
 * [x] CF-card-interface to load the (boot-)sector
 * [x] helper-functions for managing textmode and some "higher-levelish" graphics-functions
 * [x] booting into shell of FreeDOS 1.4 (other OS might work as well)
-* [ ] MS-DOS 6.22 loads IO.SYS and MSDOS.SYS but crashes on loading sectors at the end of the conv. RAM
-
-MS-DOS 6.22 shows "Starting MS-DOS..." but then the system stopps loading:
+* [x] MS-DOS 6.22 loads IO.SYS and MSDOS.SYS and boots to C:\>
 
 ![alt text](Documentation/booting_dos.jpg)
-
-As MS-DOS still has trouble to boot, I tested FreeDOS in the meantime in version 1.4. And this OS is booting straight to the shell - YEAH!
+24.
+As MS-DOS still had trouble to boot in June 2026, I tested FreeDOS in the meantime in version 1.4. And this OS was booting straight to shell - YEAH!
 
 ![alt text](Documentation/freedos_shell.jpg)
 
